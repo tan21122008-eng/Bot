@@ -1,3 +1,4 @@
+
 import os
 import sys
 import math
@@ -14,20 +15,23 @@ from discord.ext import commands, tasks
 
 
 # =========================================================
-# 1. CẤU HÌNH LOG
+# 1. LOGGING
 # =========================================================
 
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
 
 log = logging.getLogger("AOTR-Bot")
 
+logging.getLogger("discord").setLevel(logging.INFO)
+logging.getLogger("aiohttp").setLevel(logging.WARNING)
+
 
 # =========================================================
-# 2. FLASK WEB SERVER - DÀNH CHO RENDER
+# 2. FLASK - RENDER
 # =========================================================
 
 app = Flask(__name__)
@@ -49,13 +53,18 @@ def health():
 
 
 def run_web():
-    log.info("🌐 Đang khởi động Flask...")
-    app.run(
-        host="0.0.0.0",
-        port=PORT,
-        debug=False,
-        use_reloader=False
-    )
+    log.info("🌐 Flask đang khởi động...")
+
+    try:
+        app.run(
+            host="0.0.0.0",
+            port=PORT,
+            debug=False,
+            use_reloader=False,
+            threaded=True
+        )
+    except Exception:
+        log.exception("❌ Flask gặp lỗi!")
 
 
 flask_thread = threading.Thread(
@@ -66,7 +75,7 @@ flask_thread.start()
 
 
 # =========================================================
-# 3. CẤU HÌNH BOT
+# 3. CẤU HÌNH
 # =========================================================
 
 DISCORD_TOKEN = os.environ.get("DISCORD_BOT_TOKEN")
@@ -86,6 +95,10 @@ CACHE_REFRESH_MINUTES = 30
 
 PAGE_SIZE = 20
 
+COMMAND_COOLDOWN = 3.0
+
+SUPABASE_TIMEOUT = 30
+
 
 if not DISCORD_TOKEN:
     log.critical("❌ Thiếu DISCORD_BOT_TOKEN!")
@@ -97,7 +110,7 @@ if not SUPABASE_KEY:
 
 
 # =========================================================
-# 4. KHỞI TẠO DISCORD
+# 4. DISCORD BOT
 # =========================================================
 
 intents = discord.Intents.default()
@@ -113,9 +126,13 @@ item_cache = []
 
 cache_loaded = False
 
+presence_set = False
+
+cache_lock = asyncio.Lock()
+
 
 # =========================================================
-# 5. LẤY DỮ LIỆU TỪ SUPABASE
+# 5. SUPABASE
 # =========================================================
 
 async def fetch_all_items() -> list[dict]:
@@ -130,7 +147,9 @@ async def fetch_all_items() -> list[dict]:
     page_size = 1000
     offset = 0
 
-    timeout = aiohttp.ClientTimeout(total=30)
+    timeout = aiohttp.ClientTimeout(
+        total=SUPABASE_TIMEOUT
+    )
 
     async with aiohttp.ClientSession(
         timeout=timeout
@@ -152,11 +171,17 @@ async def fetch_all_items() -> list[dict]:
             ) as response:
 
                 if response.status != 200:
+
                     body = await response.text()
 
-                    raise RuntimeError(
-                        f"Supabase HTTP {response.status}: {body[:500]}"
+                    log.error(
+                        "Supabase HTTP %s | Offset: %s | Response: %s",
+                        response.status,
+                        offset,
+                        body[:500]
                     )
+
+                    response.raise_for_status()
 
                 data = await response.json()
 
@@ -178,8 +203,38 @@ async def fetch_all_items() -> list[dict]:
     return all_items
 
 
+async def update_cache():
+
+    global item_cache
+    global cache_loaded
+
+    async with cache_lock:
+
+        log.info("🔄 Đang lấy dữ liệu từ Supabase...")
+
+        updated = await fetch_all_items()
+
+        if not updated:
+
+            log.warning(
+                "⚠️ Supabase không trả về dữ liệu. Giữ cache cũ."
+            )
+
+            return False
+
+        item_cache = updated
+        cache_loaded = True
+
+        log.info(
+            "✅ Cache cập nhật thành công: %s vật phẩm.",
+            len(item_cache)
+        )
+
+        return True
+
+
 # =========================================================
-# 6. TIỆN ÍCH ĐỊNH DẠNG
+# 6. TIỆN ÍCH
 # =========================================================
 
 def safe_float(value, default=0.0):
@@ -234,6 +289,16 @@ def demand_bar(demand) -> str:
     return "█" * d + "░" * (10 - d) + f"  {d}/10"
 
 
+def normalize(text: str) -> str:
+
+    return str(text or "").lower().strip()
+
+
+def get_item_name(item: dict) -> str:
+
+    return str(item.get("name") or "").strip()
+
+
 def get_thumbnail(item: dict):
 
     emoji = str(item.get("emoji") or "").strip()
@@ -241,7 +306,7 @@ def get_thumbnail(item: dict):
     if not emoji:
         return None
 
-    if emoji.startswith("https://") or emoji.startswith("http://"):
+    if emoji.startswith(("https://", "http://")):
         return emoji
 
     if emoji.startswith("/"):
@@ -250,18 +315,8 @@ def get_thumbnail(item: dict):
     return None
 
 
-def get_item_name(item: dict) -> str:
-
-    return str(item.get("name") or "").strip()
-
-
-def normalize(text: str) -> str:
-
-    return str(text).lower().strip()
-
-
 # =========================================================
-# 7. TÌM KIẾM VẬT PHẨM
+# 7. TÌM KIẾM
 # =========================================================
 
 def find_item(query: str):
@@ -271,13 +326,11 @@ def find_item(query: str):
     if not q:
         return None
 
-    # Tìm chính xác
     for item in item_cache:
 
         if normalize(get_item_name(item)) == q:
             return item
 
-    # Tìm gần đúng
     names = [
         normalize(get_item_name(item))
         for item in item_cache
@@ -307,7 +360,6 @@ def search_items(query: str, limit: int = 20):
     if not q:
         return []
 
-    # Tìm theo tên có chứa từ khóa
     exact = [
         item for item in item_cache
         if q in normalize(get_item_name(item))
@@ -316,7 +368,6 @@ def search_items(query: str, limit: int = 20):
     if exact:
         return exact[:limit]
 
-    # Tìm gần đúng
     names = [
         normalize(get_item_name(item))
         for item in item_cache
@@ -336,7 +387,7 @@ def search_items(query: str, limit: int = 20):
 
 
 # =========================================================
-# 8. HỆ THỐNG EMBED
+# 8. EMBED
 # =========================================================
 
 ROC_VI = {
@@ -357,7 +408,6 @@ ROC_COLOR = {
 def build_embed(item: dict):
 
     viz = safe_float(item.get("value"))
-
     scrolls = viz * VIZ_TO_SCROLLS
 
     roc = item.get("rate_of_change") or "Stable"
@@ -372,14 +422,13 @@ def build_embed(item: dict):
     if thumb:
         embed.set_thumbnail(url=thumb)
 
-    tax_label = ""
-
     gem_tax = safe_int(item.get("gem_tax"))
     gold_tax = safe_int(item.get("gold_tax"))
 
+    tax_label = ""
+
     if gem_tax:
         tax_label = f"{gem_tax:,} 💜"
-
     elif gold_tax:
         tax_label = f"{gold_tax:,} 🟡"
 
@@ -398,14 +447,10 @@ def build_embed(item: dict):
     ]
 
     if obtained:
-        rows.append(
-            ("🎁 Cách Sở Hữu", obtained)
-        )
+        rows.append(("🎁 Cách Sở Hữu", obtained))
 
     if tax_label:
-        rows.append(
-            ("💸 Thuế", tax_label)
-        )
+        rows.append(("💸 Thuế", tax_label))
 
     embed.description = "\n".join(
         f"**{key}** — {value}"
@@ -459,43 +504,41 @@ def build_info_embed(
 @bot.event
 async def on_ready():
 
-    global item_cache
-    global cache_loaded
+    global presence_set
 
     log.info("========================================")
+    log.info("✅ Bot %s đã online!", bot.user)
+    log.info("🆔 Bot ID: %s", bot.user.id)
 
-    log.info(
-        f"✅ Bot {bot.user} đã online!"
-    )
-
-    # Chỉ tải dữ liệu lần đầu
-    if not cache_loaded:
+    if not presence_set:
 
         try:
 
-            log.info("📥 Đang tải dữ liệu Supabase...")
-
-            updated = await fetch_all_items()
-
-            item_cache = updated
-
-            cache_loaded = True
-
-            log.info(
-                f"✅ Đã tải {len(item_cache)} vật phẩm!"
+            await bot.change_presence(
+                activity=discord.Game(
+                    name="!gia [vật phẩm] | !banggia"
+                )
             )
+
+            presence_set = True
+
+            log.info("✅ Đã cập nhật trạng thái bot.")
+
+        except discord.HTTPException as error:
+
+            log.error(
+                "Discord Presence HTTP %s | %s",
+                error.status,
+                error
+            )
+
+    if not cache_loaded:
+
+        try:
+            await update_cache()
 
         except Exception:
-
-            log.exception(
-                "❌ Không thể tải dữ liệu Supabase!"
-            )
-
-    await bot.change_presence(
-        activity=discord.Game(
-            name="!gia [vật phẩm] | !banggia"
-        )
-    )
+            log.exception("❌ Không thể tải dữ liệu ban đầu!")
 
     if not refresh_cache.is_running():
         refresh_cache.start()
@@ -504,39 +547,17 @@ async def on_ready():
 
 
 # =========================================================
-# 10. TỰ ĐỘNG CẬP NHẬT CACHE
+# 10. TỰ ĐỘNG REFRESH CACHE
 # =========================================================
 
 @tasks.loop(minutes=CACHE_REFRESH_MINUTES)
 async def refresh_cache():
 
-    global item_cache
-
     try:
-
-        log.info("🔄 Đang cập nhật dữ liệu...")
-
-        updated = await fetch_all_items()
-
-        if updated:
-
-            item_cache = updated
-
-            log.info(
-                f"✅ Cache cập nhật thành công: {len(item_cache)} vật phẩm."
-            )
-
-        else:
-
-            log.warning(
-                "⚠️ Không có dữ liệu mới. Giữ cache cũ."
-            )
+        await update_cache()
 
     except Exception:
-
-        log.exception(
-            "❌ Lỗi khi cập nhật cache!"
-        )
+        log.exception("❌ Lỗi khi cập nhật Supabase!")
 
 
 @refresh_cache.before_loop
@@ -546,13 +567,30 @@ async def before_refresh_cache():
 
 
 # =========================================================
-# 11. LỆNH !GIA
+# 11. COOLDOWN DÙNG CHUNG
+# =========================================================
+
+# Mỗi người dùng chỉ được gọi mỗi lệnh một lần
+# trong khoảng thời gian cooldown tương ứng.
+
+def command_cooldown():
+
+    return commands.cooldown(
+        1,
+        COMMAND_COOLDOWN,
+        commands.BucketType.user
+    )
+
+
+# =========================================================
+# 12. !GIA
 # =========================================================
 
 @bot.command(
     name="gia",
     aliases=["kiemtra", "check", "price", "value"]
 )
+@command_cooldown()
 async def check_item(ctx, *, item_name: str = None):
 
     if not item_name:
@@ -563,7 +601,6 @@ async def check_item(ctx, *, item_name: str = None):
                 "👉 Ví dụ: `!gia Attack Serum`"
             )
         )
-
         return
 
     if not item_cache:
@@ -573,7 +610,6 @@ async def check_item(ctx, *, item_name: str = None):
                 "⏳ Dữ liệu đang tải. Vui lòng thử lại sau."
             )
         )
-
         return
 
     item = find_item(item_name)
@@ -583,25 +619,23 @@ async def check_item(ctx, *, item_name: str = None):
         await ctx.send(
             embed=build_error_embed(
                 f"Không tìm thấy **{item_name}**.\n"
-                f"💡 Dùng `!banggia` để xem bảng giá."
+                "💡 Dùng `!banggia` để xem bảng giá."
             )
         )
-
         return
 
-    await ctx.send(
-        embed=build_embed(item)
-    )
+    await ctx.send(embed=build_embed(item))
 
 
 # =========================================================
-# 12. LỆNH !TIMKIEM
+# 13. !TIMKIEM
 # =========================================================
 
 @bot.command(
     name="timkiem",
     aliases=["search", "tim"]
 )
+@command_cooldown()
 async def cmd_search(ctx, *, query: str = None):
 
     if not query:
@@ -612,7 +646,6 @@ async def cmd_search(ctx, *, query: str = None):
                 "👉 Ví dụ: `!timkiem Serum`"
             )
         )
-
         return
 
     if not item_cache:
@@ -622,7 +655,6 @@ async def cmd_search(ctx, *, query: str = None):
                 "⏳ Dữ liệu đang tải."
             )
         )
-
         return
 
     results = search_items(query)
@@ -634,7 +666,6 @@ async def cmd_search(ctx, *, query: str = None):
                 f"Không tìm thấy vật phẩm khớp với **{query}**."
             )
         )
-
         return
 
     lines = []
@@ -642,7 +673,6 @@ async def cmd_search(ctx, *, query: str = None):
     for i, item in enumerate(results, 1):
 
         viz = safe_float(item.get("value"))
-
         scrolls = viz * VIZ_TO_SCROLLS
 
         roc = item.get("rate_of_change") or ""
@@ -669,7 +699,7 @@ async def cmd_search(ctx, *, query: str = None):
 
 
 # =========================================================
-# 13. BẢNG GIÁ - PHÂN TRANG
+# 14. BẢNG GIÁ - PHÂN TRANG
 # =========================================================
 
 class ValuesView(discord.ui.View):
@@ -701,9 +731,7 @@ class ValuesView(discord.ui.View):
 
     def _sync_buttons(self):
 
-        self.prev_btn.disabled = (
-            self.page == 0
-        )
+        self.prev_btn.disabled = self.page == 0
 
         self.next_btn.disabled = (
             self.page >= self.total_pages - 1
@@ -734,7 +762,6 @@ class ValuesView(discord.ui.View):
         ):
 
             viz = safe_float(item.get("value"))
-
             scrolls = viz * VIZ_TO_SCROLLS
 
             roc = item.get("rate_of_change") or ""
@@ -759,10 +786,7 @@ class ValuesView(discord.ui.View):
 
         return embed
 
-    async def interaction_check(
-        self,
-        interaction: discord.Interaction
-    ) -> bool:
+    async def interaction_check(self, interaction):
 
         if interaction.user.id != self.author_id:
 
@@ -779,11 +803,7 @@ class ValuesView(discord.ui.View):
         label="◀ Trước",
         style=discord.ButtonStyle.secondary
     )
-    async def prev_btn(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button
-    ):
+    async def prev_btn(self, interaction, button):
 
         self.page = max(0, self.page - 1)
 
@@ -799,11 +819,7 @@ class ValuesView(discord.ui.View):
         style=discord.ButtonStyle.primary,
         disabled=True
     )
-    async def page_label(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button
-    ):
+    async def page_label(self, interaction, button):
 
         pass
 
@@ -811,11 +827,7 @@ class ValuesView(discord.ui.View):
         label="Tiếp ▶",
         style=discord.ButtonStyle.secondary
     )
-    async def next_btn(
-        self,
-        interaction: discord.Interaction,
-        button: discord.ui.Button
-    ):
+    async def next_btn(self, interaction, button):
 
         self.page = min(
             self.total_pages - 1,
@@ -831,13 +843,14 @@ class ValuesView(discord.ui.View):
 
 
 # =========================================================
-# 14. LỆNH !BANGGIA
+# 15. !BANGGIA
 # =========================================================
 
 @bot.command(
     name="banggia",
     aliases=["danhsach", "vatpham", "values", "list"]
 )
+@command_cooldown()
 async def cmd_values(ctx, *, category: str = None):
 
     if not item_cache:
@@ -847,7 +860,6 @@ async def cmd_values(ctx, *, category: str = None):
                 "⏳ Đang tải dữ liệu, vui lòng thử lại."
             )
         )
-
         return
 
     items = item_cache
@@ -858,7 +870,7 @@ async def cmd_values(ctx, *, category: str = None):
 
         items = [
             item for item in item_cache
-            if normalize(item.get("category") or "")
+            if normalize(item.get("category"))
             == normalize(category)
         ]
 
@@ -870,12 +882,9 @@ async def cmd_values(ctx, *, category: str = None):
                     "📂 Gõ `!phanloai` để xem danh sách."
                 )
             )
-
             return
 
-        title = (
-            f"📦 {category} ({len(items)} vật phẩm)"
-        )
+        title = f"📦 {category} ({len(items)} vật phẩm)"
 
     view = ValuesView(
         items,
@@ -890,13 +899,14 @@ async def cmd_values(ctx, *, category: str = None):
 
 
 # =========================================================
-# 15. LỆNH !PHANLOAI
+# 16. !PHANLOAI
 # =========================================================
 
 @bot.command(
     name="phanloai",
     aliases=["loai", "categories", "cats"]
 )
+@command_cooldown()
 async def cmd_categories(ctx):
 
     if not item_cache:
@@ -906,7 +916,6 @@ async def cmd_categories(ctx):
                 "⏳ Dữ liệu đang tải."
             )
         )
-
         return
 
     cats = sorted({
@@ -928,13 +937,14 @@ async def cmd_categories(ctx):
 
 
 # =========================================================
-# 16. LỆNH !TOP
+# 17. !TOP
 # =========================================================
 
 @bot.command(
     name="top",
     aliases=["xephang"]
 )
+@command_cooldown()
 async def cmd_top(ctx, count: int = 10):
 
     if not item_cache:
@@ -944,7 +954,6 @@ async def cmd_top(ctx, count: int = 10):
                 "⏳ Dữ liệu đang tải."
             )
         )
-
         return
 
     count = min(max(count, 1), 25)
@@ -956,10 +965,7 @@ async def cmd_top(ctx, count: int = 10):
 
     lines = []
 
-    for i, item in enumerate(
-        item_cache[:count],
-        1
-    ):
+    for i, item in enumerate(item_cache[:count], 1):
 
         viz = safe_float(item.get("value"))
 
@@ -975,13 +981,14 @@ async def cmd_top(ctx, count: int = 10):
 
 
 # =========================================================
-# 17. LỆNH !HUONGDAN
+# 18. !HUONGDAN
 # =========================================================
 
 @bot.command(
     name="huongdan",
     aliases=["lenh", "trogiup", "aotr", "help"]
 )
+@command_cooldown()
 async def cmd_help(ctx):
 
     embed = build_info_embed(
@@ -1043,42 +1050,19 @@ async def cmd_help(ctx):
         inline=False
     )
 
-    embed.set_footer(
-        text="AOTR Value Bot"
-    )
+    embed.set_footer(text="AOTR Value Bot")
 
     await ctx.send(embed=embed)
 
 
 # =========================================================
-# 18. XỬ LÝ LỖI LỆNH
+# 19. XỬ LÝ LỖI LỆNH
 # =========================================================
 
 @bot.event
 async def on_command_error(ctx, error):
 
     if isinstance(error, commands.CommandNotFound):
-
-        return
-
-    if isinstance(error, commands.MissingRequiredArgument):
-
-        await ctx.send(
-            embed=build_error_embed(
-                "Thiếu thông tin lệnh. Gõ `!huongdan` để xem cách sử dụng."
-            )
-        )
-
-        return
-
-    if isinstance(error, commands.BadArgument):
-
-        await ctx.send(
-            embed=build_error_embed(
-                "Thông tin nhập không hợp lệ."
-            )
-        )
-
         return
 
     if isinstance(error, commands.CommandOnCooldown):
@@ -1088,19 +1072,55 @@ async def on_command_error(ctx, error):
                 f"⏳ Vui lòng đợi {error.retry_after:.1f} giây."
             )
         )
-
         return
 
-    log.error(
-        "Lỗi lệnh %s: %s",
-        ctx.command,
-        error,
-        exc_info=(
-            type(error),
-            error,
-            error.__traceback__
+    if isinstance(error, commands.MissingRequiredArgument):
+
+        await ctx.send(
+            embed=build_error_embed(
+                "Thiếu thông tin lệnh. Gõ `!huongdan` để xem cách sử dụng."
+            )
         )
-    )
+        return
+
+    if isinstance(error, commands.BadArgument):
+
+        await ctx.send(
+            embed=build_error_embed(
+                "Thông tin nhập không hợp lệ."
+            )
+        )
+        return
+
+    original = getattr(error, "original", error)
+
+    if isinstance(original, discord.HTTPException):
+
+        log.error(
+            "Discord HTTP Error | Status: %s | Code: %s | Retry After: %s | Command: %s | Error: %s",
+            original.status,
+            original.code,
+            getattr(original, "retry_after", None),
+            ctx.command,
+            original
+        )
+
+        if original.status == 429:
+            log.warning(
+                "⚠️ Discord HTTP 429: Rate limit được ghi nhận."
+            )
+
+    else:
+
+        log.error(
+            "Lỗi lệnh %s",
+            ctx.command,
+            exc_info=(
+                type(original),
+                original,
+                original.__traceback__
+            )
+        )
 
     try:
 
@@ -1112,11 +1132,26 @@ async def on_command_error(ctx, error):
 
     except discord.HTTPException:
 
-        pass
+        log.exception(
+            "❌ Không thể gửi thông báo lỗi lên Discord!"
+        )
 
 
 # =========================================================
-# 19. KHỞI ĐỘNG BOT
+# 20. GLOBAL ERROR LOG
+# =========================================================
+
+@bot.event
+async def on_error(event_method, *args, **kwargs):
+
+    log.exception(
+        "❌ Lỗi trong Discord event: %s",
+        event_method
+    )
+
+
+# =========================================================
+# 21. KHỞI ĐỘNG BOT
 # =========================================================
 
 async def main():
@@ -1125,12 +1160,41 @@ async def main():
 
     try:
 
-        await bot.start(DISCORD_TOKEN)
+        async with bot:
+
+            await bot.start(
+                DISCORD_TOKEN,
+                reconnect=True
+            )
+
+    except discord.LoginFailure:
+
+        log.critical(
+            "❌ Discord token không hợp lệ. Kiểm tra DISCORD_BOT_TOKEN."
+        )
+
+        raise
+
+    except discord.PrivilegedIntentsRequired:
+
+        log.critical(
+            "❌ Chưa bật Message Content Intent trong Discord Developer Portal."
+        )
+
+        raise
+
+    except discord.HTTPException as error:
+
+        log.error(
+            "Discord HTTP Error khi khởi động | Status: %s | Code: %s | %s",
+            error.status,
+            error.code,
+            error
+        )
+
+        raise
 
     finally:
-
-        if not bot.is_closed():
-            await bot.close()
 
         log.info("🛑 Bot đã dừng.")
 
@@ -1141,14 +1205,6 @@ if __name__ == "__main__":
 
         asyncio.run(main())
 
-    except discord.LoginFailure:
-
-        log.critical(
-            "❌ Discord token không hợp lệ. Hãy kiểm tra token mới."
-        )
-
-        sys.exit(1)
-
     except KeyboardInterrupt:
 
         log.info("Bot được dừng thủ công.")
@@ -1156,7 +1212,7 @@ if __name__ == "__main__":
     except Exception:
 
         log.exception(
-            "❌ Bot gặp lỗi nghiêm trọng!"
+            "❌ Bot gặp lỗi nghiêm trọng! Traceback bên dưới:"
         )
 
         sys.exit(1)
