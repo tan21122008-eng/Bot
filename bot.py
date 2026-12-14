@@ -1,4 +1,3 @@
-
 import os
 import sys
 import math
@@ -1202,17 +1201,11 @@ async def main():
 if __name__ == "__main__":
 
     try:
-
         asyncio.run(main())
 
     except KeyboardInterrupt:
-
         log.info("Bot được dừng thủ công.")
 
     except Exception:
-
-        log.exception(
-            "❌ Bot gặp lỗi nghiêm trọng! Traceback bên dưới:"
-        )
-
+        log.exception("❌ Bot gặp lỗi nghiêm trọng!")
         sys.exit(1)
