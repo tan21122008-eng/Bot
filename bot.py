@@ -21,10 +21,10 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
+    force=True
 )
 
 log = logging.getLogger("AOTR-Bot")
-
 logging.getLogger("discord").setLevel(logging.INFO)
 logging.getLogger("aiohttp").setLevel(logging.WARNING)
 
@@ -40,7 +40,7 @@ PORT = int(os.environ.get("PORT", 10000))
 
 @app.route("/")
 def home():
-    return "AOTR Value Bot đang hoạt động! ✅", 200
+    return "AOTR Value Bot đang hoạt động! OK", 200
 
 
 @app.route("/health")
@@ -52,7 +52,7 @@ def health():
 
 
 def run_web():
-    log.info("🌐 Flask đang khởi động...")
+    log.info("Flask đang khởi động...")
 
     try:
         app.run(
@@ -63,7 +63,7 @@ def run_web():
             threaded=True
         )
     except Exception:
-        log.exception("❌ Flask gặp lỗi!")
+        log.exception("Flask gặp lỗi!")
 
 
 flask_thread = threading.Thread(
@@ -74,7 +74,7 @@ flask_thread.start()
 
 
 # =========================================================
-# 3. CẤU HÌNH
+# 3. CONFIG
 # =========================================================
 
 DISCORD_TOKEN = os.environ.get("DISCORD_BOT_TOKEN")
@@ -89,22 +89,18 @@ SUPABASE_KEY = os.environ.get("SUPABASE_KEY")
 SITE_BASE = "https://www.aotrvalue.com"
 
 VIZ_TO_SCROLLS = 300
-
 CACHE_REFRESH_MINUTES = 30
-
 PAGE_SIZE = 20
-
 COMMAND_COOLDOWN = 3.0
-
 SUPABASE_TIMEOUT = 30
 
 
 if not DISCORD_TOKEN:
-    log.critical("❌ Thiếu DISCORD_BOT_TOKEN!")
+    log.critical("THIEU DISCORD_BOT_TOKEN!")
     sys.exit(1)
 
 if not SUPABASE_KEY:
-    log.critical("❌ Thiếu SUPABASE_KEY!")
+    log.critical("THIEU SUPABASE_KEY!")
     sys.exit(1)
 
 
@@ -122,23 +118,21 @@ bot = commands.Bot(
 )
 
 item_cache = []
-
 cache_loaded = False
 
-presence_set = False
-
 cache_lock = asyncio.Lock()
+ready_initialized = False
 
 
 # =========================================================
 # 5. SUPABASE
 # =========================================================
 
-async def fetch_all_items() -> list[dict]:
+async def fetch_all_items():
 
     headers = {
         "apikey": SUPABASE_KEY,
-        "Authorization": f"Bearer {SUPABASE_KEY}",
+        "Authorization": f"Bearer {SUPABASE_KEY}"
     }
 
     all_items = []
@@ -170,13 +164,11 @@ async def fetch_all_items() -> list[dict]:
             ) as response:
 
                 if response.status != 200:
-
                     body = await response.text()
 
                     log.error(
-                        "Supabase HTTP %s | Offset: %s | Response: %s",
+                        "Supabase HTTP %s | %s",
                         response.status,
-                        offset,
                         body[:500]
                     )
 
@@ -204,28 +196,27 @@ async def fetch_all_items() -> list[dict]:
 
 async def update_cache():
 
-    global item_cache
-    global cache_loaded
+    global item_cache, cache_loaded
+
+    if cache_lock.locked():
+        log.info("Cache đang được cập nhật, bỏ qua lần gọi trùng.")
+        return False
 
     async with cache_lock:
 
-        log.info("🔄 Đang lấy dữ liệu từ Supabase...")
+        log.info("Đang tải dữ liệu Supabase...")
 
         updated = await fetch_all_items()
 
         if not updated:
-
-            log.warning(
-                "⚠️ Supabase không trả về dữ liệu. Giữ cache cũ."
-            )
-
+            log.warning("Không có dữ liệu mới. Giữ cache cũ.")
             return False
 
         item_cache = updated
         cache_loaded = True
 
         log.info(
-            "✅ Cache cập nhật thành công: %s vật phẩm.",
+            "Cache cập nhật thành công: %s vật phẩm.",
             len(item_cache)
         )
 
@@ -233,11 +224,10 @@ async def update_cache():
 
 
 # =========================================================
-# 6. TIỆN ÍCH
+# 6. UTILITIES
 # =========================================================
 
 def safe_float(value, default=0.0):
-
     try:
         return float(value or 0)
     except (ValueError, TypeError):
@@ -245,14 +235,13 @@ def safe_float(value, default=0.0):
 
 
 def safe_int(value, default=0):
-
     try:
         return int(float(value or 0))
     except (ValueError, TypeError):
         return default
 
 
-def fmt_viz(value: float) -> str:
+def fmt_viz(value):
 
     value = safe_float(value)
 
@@ -268,42 +257,37 @@ def fmt_viz(value: float) -> str:
     return f"{value:,.2f}"
 
 
-def fmt_scrolls(scrolls: float) -> str:
+def fmt_scrolls(value):
 
-    scrolls = safe_float(scrolls)
+    value = safe_float(value)
 
-    if scrolls >= 1_000_000:
-        return f"{scrolls / 1_000_000:.2f}M"
+    if value >= 1_000_000:
+        return f"{value / 1_000_000:.2f}M"
 
-    if scrolls >= 1_000:
-        return f"{scrolls / 1_000:.1f}K"
+    if value >= 1_000:
+        return f"{value / 1_000:.1f}K"
 
-    return f"{int(scrolls):,}"
+    return f"{int(value):,}"
 
 
-def demand_bar(demand) -> str:
+def demand_bar(demand):
 
     d = max(0, min(10, safe_int(demand)))
 
     return "█" * d + "░" * (10 - d) + f"  {d}/10"
 
 
-def normalize(text: str) -> str:
+def normalize(value):
+    return str(value or "").lower().strip()
 
-    return str(text or "").lower().strip()
 
-
-def get_item_name(item: dict) -> str:
-
+def get_item_name(item):
     return str(item.get("name") or "").strip()
 
 
-def get_thumbnail(item: dict):
+def get_thumbnail(item):
 
     emoji = str(item.get("emoji") or "").strip()
-
-    if not emoji:
-        return None
 
     if emoji.startswith(("https://", "http://")):
         return emoji
@@ -315,10 +299,10 @@ def get_thumbnail(item: dict):
 
 
 # =========================================================
-# 7. TÌM KIẾM
+# 7. SEARCH
 # =========================================================
 
-def find_item(query: str):
+def find_item(query):
 
     q = normalize(query)
 
@@ -326,7 +310,6 @@ def find_item(query: str):
         return None
 
     for item in item_cache:
-
         if normalize(get_item_name(item)) == q:
             return item
 
@@ -336,23 +319,18 @@ def find_item(query: str):
     ]
 
     matches = difflib.get_close_matches(
-        q,
-        names,
-        n=1,
-        cutoff=0.35
+        q, names, n=1, cutoff=0.35
     )
 
     if matches:
-
         for item in item_cache:
-
             if normalize(get_item_name(item)) == matches[0]:
                 return item
 
     return None
 
 
-def search_items(query: str, limit: int = 20):
+def search_items(query, limit=20):
 
     q = normalize(query)
 
@@ -373,10 +351,7 @@ def search_items(query: str, limit: int = 20):
     ]
 
     fuzzy = difflib.get_close_matches(
-        q,
-        names,
-        n=limit,
-        cutoff=0.3
+        q, names, n=limit, cutoff=0.3
     )
 
     return [
@@ -386,25 +361,25 @@ def search_items(query: str, limit: int = 20):
 
 
 # =========================================================
-# 8. EMBED
+# 8. EMBEDS
 # =========================================================
 
 ROC_VI = {
     "Rising": "📈 Đang Tăng",
     "Falling": "📉 Đang Giảm",
     "Stable": "➡️ Ổn Định",
-    "Overpriced": "⚠️ Quá Giá",
+    "Overpriced": "⚠️ Quá Giá"
 }
 
 ROC_COLOR = {
     "Rising": 0x2ECC71,
     "Falling": 0xE74C3C,
     "Stable": 0xF1C40F,
-    "Overpriced": 0xE67E22,
+    "Overpriced": 0xE67E22
 }
 
 
-def build_embed(item: dict):
+def build_embed(item):
 
     viz = safe_float(item.get("value"))
     scrolls = viz * VIZ_TO_SCROLLS
@@ -412,7 +387,7 @@ def build_embed(item: dict):
     roc = item.get("rate_of_change") or "Stable"
 
     embed = discord.Embed(
-        title=f"⚔️  {get_item_name(item)}",
+        title=f"⚔️ {get_item_name(item)}",
         color=ROC_COLOR.get(roc, 0xC4A04A)
     )
 
@@ -442,7 +417,7 @@ def build_embed(item: dict):
         ("📜 Số Scroll", f"`{fmt_scrolls(scrolls)}`"),
         ("🔥 Độ Hot", f"`{demand_bar(item.get('demand'))}`"),
         ("➡️ Xu Hướng", ROC_VI.get(roc, str(roc))),
-        ("📦 Phân Loại", str(category)),
+        ("📦 Phân Loại", str(category))
     ]
 
     if obtained:
@@ -463,27 +438,21 @@ def build_embed(item: dict):
     return embed
 
 
-def build_error_embed(message: str):
-
+def build_error_embed(message):
     return discord.Embed(
         description=f"❌ {message}",
         color=0xE74C3C
     )
 
 
-def build_warning_embed(message: str):
-
+def build_warning_embed(message):
     return discord.Embed(
         description=message,
         color=0xF1C40F
     )
 
 
-def build_info_embed(
-    title: str,
-    description: str = "",
-    color: int = 0xC4A04A
-):
+def build_info_embed(title, description="", color=0xC4A04A):
 
     embed = discord.Embed(
         title=title,
@@ -497,56 +466,39 @@ def build_info_embed(
 
 
 # =========================================================
-# 9. SỰ KIỆN BOT
+# 9. READY EVENT
 # =========================================================
 
 @bot.event
 async def on_ready():
 
-    global presence_set
+    global ready_initialized
 
-    log.info("========================================")
-    log.info("✅ Bot %s đã online!", bot.user)
-    log.info("🆔 Bot ID: %s", bot.user.id)
+    log.info("================================")
+    log.info("Bot online: %s", bot.user)
+    log.info("Bot ID: %s", bot.user.id)
 
-    if not presence_set:
+    # Chỉ khởi tạo một lần, kể cả khi reconnect
+    if ready_initialized:
+        log.info("Bot đã khởi tạo trước đó. Không chạy lại.")
+        return
 
-        try:
+    ready_initialized = True
 
-            await bot.change_presence(
-                activity=discord.Game(
-                    name="!gia [vật phẩm] | !banggia"
-                )
-            )
-
-            presence_set = True
-
-            log.info("✅ Đã cập nhật trạng thái bot.")
-
-        except discord.HTTPException as error:
-
-            log.error(
-                "Discord Presence HTTP %s | %s",
-                error.status,
-                error
-            )
-
-    if not cache_loaded:
-
-        try:
-            await update_cache()
-
-        except Exception:
-            log.exception("❌ Không thể tải dữ liệu ban đầu!")
+    try:
+        await update_cache()
+    except Exception:
+        log.exception("Không thể tải dữ liệu ban đầu.")
 
     if not refresh_cache.is_running():
         refresh_cache.start()
 
-    log.info("========================================")
+    log.info("AOTR Value Bot đã sẵn sàng.")
+    log.info("================================")
 
 
 # =========================================================
-# 10. TỰ ĐỘNG REFRESH CACHE
+# 10. CACHE REFRESH
 # =========================================================
 
 @tasks.loop(minutes=CACHE_REFRESH_MINUTES)
@@ -555,22 +507,30 @@ async def refresh_cache():
     try:
         await update_cache()
 
+    except asyncio.CancelledError:
+        raise
+
     except Exception:
-        log.exception("❌ Lỗi khi cập nhật Supabase!")
+        log.exception("Lỗi cập nhật Supabase.")
 
 
 @refresh_cache.before_loop
 async def before_refresh_cache():
-
     await bot.wait_until_ready()
 
 
-# =========================================================
-# 11. COOLDOWN DÙNG CHUNG
-# =========================================================
+@refresh_cache.error
+async def refresh_cache_error(error):
+    log.error(
+        "Refresh task gặp lỗi: %s",
+        error,
+        exc_info=error
+    )
 
-# Mỗi người dùng chỉ được gọi mỗi lệnh một lần
-# trong khoảng thời gian cooldown tương ứng.
+
+# =========================================================
+# 11. COMMAND COOLDOWN
+# =========================================================
 
 def command_cooldown():
 
@@ -590,23 +550,21 @@ def command_cooldown():
     aliases=["kiemtra", "check", "price", "value"]
 )
 @command_cooldown()
-async def check_item(ctx, *, item_name: str = None):
+async def check_item(ctx, *, item_name=None):
 
     if not item_name:
-
         await ctx.send(
             embed=build_error_embed(
                 "Bạn chưa nhập tên vật phẩm!\n"
-                "👉 Ví dụ: `!gia Attack Serum`"
+                "Ví dụ: `!gia Attack Serum`"
             )
         )
         return
 
     if not item_cache:
-
         await ctx.send(
             embed=build_warning_embed(
-                "⏳ Dữ liệu đang tải. Vui lòng thử lại sau."
+                "Dữ liệu đang tải. Vui lòng thử lại sau."
             )
         )
         return
@@ -614,11 +572,10 @@ async def check_item(ctx, *, item_name: str = None):
     item = find_item(item_name)
 
     if not item:
-
         await ctx.send(
             embed=build_error_embed(
                 f"Không tìm thấy **{item_name}**.\n"
-                "💡 Dùng `!banggia` để xem bảng giá."
+                "Dùng `!banggia` để xem bảng giá."
             )
         )
         return
@@ -635,31 +592,26 @@ async def check_item(ctx, *, item_name: str = None):
     aliases=["search", "tim"]
 )
 @command_cooldown()
-async def cmd_search(ctx, *, query: str = None):
+async def cmd_search(ctx, *, query=None):
 
     if not query:
-
         await ctx.send(
             embed=build_error_embed(
                 "Bạn chưa nhập từ khóa!\n"
-                "👉 Ví dụ: `!timkiem Serum`"
+                "Ví dụ: `!timkiem Serum`"
             )
         )
         return
 
     if not item_cache:
-
         await ctx.send(
-            embed=build_warning_embed(
-                "⏳ Dữ liệu đang tải."
-            )
+            embed=build_warning_embed("Dữ liệu đang tải.")
         )
         return
 
     results = search_items(query)
 
     if not results:
-
         await ctx.send(
             embed=build_error_embed(
                 f"Không tìm thấy vật phẩm khớp với **{query}**."
@@ -672,8 +624,6 @@ async def cmd_search(ctx, *, query: str = None):
     for i, item in enumerate(results, 1):
 
         viz = safe_float(item.get("value"))
-        scrolls = viz * VIZ_TO_SCROLLS
-
         roc = item.get("rate_of_change") or ""
 
         icon = {
@@ -685,7 +635,7 @@ async def cmd_search(ctx, *, query: str = None):
         lines.append(
             f"`{i:>2}.` {icon} **{get_item_name(item)}**\n"
             f"      💎 {fmt_viz(viz)} viz"
-            f"  •  📜 {fmt_scrolls(scrolls)} scroll"
+            f" • 📜 {fmt_scrolls(viz * VIZ_TO_SCROLLS)} scroll"
         )
 
     embed = build_info_embed(
@@ -698,23 +648,17 @@ async def cmd_search(ctx, *, query: str = None):
 
 
 # =========================================================
-# 14. BẢNG GIÁ - PHÂN TRANG
+# 14. PAGINATION
 # =========================================================
 
 class ValuesView(discord.ui.View):
 
-    def __init__(
-        self,
-        items: list,
-        author_id: int,
-        title: str = ""
-    ):
+    def __init__(self, items, author_id, title=""):
 
         super().__init__(timeout=120)
 
         self.items = items
         self.author_id = author_id
-
         self.title = title or (
             f"📋 Bảng Giá AOTR ({len(items)} vật phẩm)"
         )
@@ -755,14 +699,9 @@ class ValuesView(discord.ui.View):
 
         lines = []
 
-        for i, item in enumerate(
-            chunk,
-            start=start + 1
-        ):
+        for i, item in enumerate(chunk, start=start + 1):
 
             viz = safe_float(item.get("value"))
-            scrolls = viz * VIZ_TO_SCROLLS
-
             roc = item.get("rate_of_change") or ""
 
             icon = {
@@ -774,7 +713,7 @@ class ValuesView(discord.ui.View):
             lines.append(
                 f"`{i:>3}.` {icon} **{get_item_name(item)}**\n"
                 f"       💎 {fmt_viz(viz)} viz"
-                f"  •  📜 {fmt_scrolls(scrolls)} scroll"
+                f" • 📜 {fmt_scrolls(viz * VIZ_TO_SCROLLS)} scroll"
             )
 
         embed.description = "\n".join(lines)
@@ -819,7 +758,6 @@ class ValuesView(discord.ui.View):
         disabled=True
     )
     async def page_label(self, interaction, button):
-
         pass
 
     @discord.ui.button(
@@ -850,19 +788,17 @@ class ValuesView(discord.ui.View):
     aliases=["danhsach", "vatpham", "values", "list"]
 )
 @command_cooldown()
-async def cmd_values(ctx, *, category: str = None):
+async def cmd_values(ctx, *, category=None):
 
     if not item_cache:
-
         await ctx.send(
             embed=build_warning_embed(
-                "⏳ Đang tải dữ liệu, vui lòng thử lại."
+                "Đang tải dữ liệu, vui lòng thử lại."
             )
         )
         return
 
     items = item_cache
-
     title = ""
 
     if category:
@@ -874,11 +810,10 @@ async def cmd_values(ctx, *, category: str = None):
         ]
 
         if not items:
-
             await ctx.send(
                 embed=build_error_embed(
                     f"Không tìm thấy phân loại **{category}**.\n"
-                    "📂 Gõ `!phanloai` để xem danh sách."
+                    "Gõ `!phanloai` để xem danh sách."
                 )
             )
             return
@@ -888,7 +823,7 @@ async def cmd_values(ctx, *, category: str = None):
     view = ValuesView(
         items,
         ctx.author.id,
-        title=title
+        title
     )
 
     await ctx.send(
@@ -909,11 +844,8 @@ async def cmd_values(ctx, *, category: str = None):
 async def cmd_categories(ctx):
 
     if not item_cache:
-
         await ctx.send(
-            embed=build_warning_embed(
-                "⏳ Dữ liệu đang tải."
-            )
+            embed=build_warning_embed("Dữ liệu đang tải.")
         )
         return
 
@@ -947,11 +879,8 @@ async def cmd_categories(ctx):
 async def cmd_top(ctx, count: int = 10):
 
     if not item_cache:
-
         await ctx.send(
-            embed=build_warning_embed(
-                "⏳ Dữ liệu đang tải."
-            )
+            embed=build_warning_embed("Dữ liệu đang tải.")
         )
         return
 
@@ -998,7 +927,7 @@ async def cmd_help(ctx):
     embed.add_field(
         name="🔍 !gia <tên vật phẩm>",
         value=(
-            "Xem giá Viz và số Scroll của vật phẩm.\n"
+            "Xem giá Viz và số Scroll.\n"
             "Alias: `!kiemtra` `!check` `!price` `!value`"
         ),
         inline=False
@@ -1006,10 +935,7 @@ async def cmd_help(ctx):
 
     embed.add_field(
         name="🔎 !timkiem <từ khóa>",
-        value=(
-            "Tìm nhiều vật phẩm theo từ khóa.\n"
-            "Alias: `!tim` `!search`"
-        ),
+        value="Tìm nhiều vật phẩm. Alias: `!tim` `!search`",
         inline=False
     )
 
@@ -1024,19 +950,13 @@ async def cmd_help(ctx):
 
     embed.add_field(
         name="📂 !phanloai",
-        value=(
-            "Xem tất cả phân loại vật phẩm.\n"
-            "Alias: `!loai` `!categories`"
-        ),
+        value="Xem tất cả phân loại. Alias: `!loai` `!categories`",
         inline=False
     )
 
     embed.add_field(
         name="🏆 !top [số]",
-        value=(
-            "Xem top vật phẩm giá trị nhất.\n"
-            "Mặc định 10, tối đa 25."
-        ),
+        value="Xem top vật phẩm giá trị nhất. Mặc định 10, tối đa 25.",
         inline=False
     )
 
@@ -1055,7 +975,7 @@ async def cmd_help(ctx):
 
 
 # =========================================================
-# 19. XỬ LÝ LỖI LỆNH
+# 19. COMMAND ERROR HANDLER
 # =========================================================
 
 @bot.event
@@ -1066,29 +986,23 @@ async def on_command_error(ctx, error):
 
     if isinstance(error, commands.CommandOnCooldown):
 
-        await ctx.send(
-            embed=build_warning_embed(
-                f"⏳ Vui lòng đợi {error.retry_after:.1f} giây."
-            )
+        # Không gửi thêm request nếu Discord đang rate limit.
+        log.warning(
+            "Cooldown: user=%s command=%s wait=%.1fs",
+            ctx.author.id,
+            ctx.command,
+            error.retry_after
         )
-        return
 
-    if isinstance(error, commands.MissingRequiredArgument):
-
-        await ctx.send(
-            embed=build_error_embed(
-                "Thiếu thông tin lệnh. Gõ `!huongdan` để xem cách sử dụng."
+        try:
+            await ctx.send(
+                embed=build_warning_embed(
+                    f"⏳ Vui lòng đợi {error.retry_after:.1f} giây."
+                )
             )
-        )
-        return
+        except discord.HTTPException:
+            log.warning("Không thể gửi thông báo cooldown.")
 
-    if isinstance(error, commands.BadArgument):
-
-        await ctx.send(
-            embed=build_error_embed(
-                "Thông tin nhập không hợp lệ."
-            )
-        )
         return
 
     original = getattr(error, "original", error)
@@ -1096,21 +1010,25 @@ async def on_command_error(ctx, error):
     if isinstance(original, discord.HTTPException):
 
         log.error(
-            "Discord HTTP Error | Status: %s | Code: %s | Retry After: %s | Command: %s | Error: %s",
+            "Discord HTTP Error | Status=%s | Code=%s | Error=%s",
             original.status,
             original.code,
-            getattr(original, "retry_after", None),
-            ctx.command,
             original
         )
 
-        if original.status == 429:
-            log.warning(
-                "⚠️ Discord HTTP 429: Rate limit được ghi nhận."
-            )
+        # Tuyệt đối không gửi thêm tin nhắn khi đang gặp HTTP 429.
+        return
+
+    if isinstance(error, commands.MissingRequiredArgument):
+        message = (
+            "Thiếu thông tin lệnh. "
+            "Gõ `!huongdan` để xem cách sử dụng."
+        )
+
+    elif isinstance(error, commands.BadArgument):
+        message = "Thông tin nhập không hợp lệ."
 
     else:
-
         log.error(
             "Lỗi lệnh %s",
             ctx.command,
@@ -1121,81 +1039,67 @@ async def on_command_error(ctx, error):
             )
         )
 
+        message = "Đã xảy ra lỗi khi thực hiện lệnh."
+
     try:
-
         await ctx.send(
-            embed=build_error_embed(
-                "Đã xảy ra lỗi khi thực hiện lệnh."
-            )
+            embed=build_error_embed(message)
         )
-
     except discord.HTTPException:
-
-        log.exception(
-            "❌ Không thể gửi thông báo lỗi lên Discord!"
-        )
+        log.warning("Không thể gửi thông báo lỗi.")
 
 
 # =========================================================
-# 20. GLOBAL ERROR LOG
+# 20. GLOBAL ERROR
 # =========================================================
 
 @bot.event
 async def on_error(event_method, *args, **kwargs):
 
     log.exception(
-        "❌ Lỗi trong Discord event: %s",
+        "Lỗi trong Discord event: %s",
         event_method
     )
 
 
 # =========================================================
-# 21. KHỞI ĐỘNG BOT
+# 21. START BOT
 # =========================================================
 
 async def main():
 
-    log.info("🚀 AOTR Value Bot đang khởi động...")
+    log.info("AOTR Value Bot đang khởi động...")
 
     try:
-
         async with bot:
-
             await bot.start(
                 DISCORD_TOKEN,
                 reconnect=True
             )
 
     except discord.LoginFailure:
-
         log.critical(
-            "❌ Discord token không hợp lệ. Kiểm tra DISCORD_BOT_TOKEN."
+            "Discord token không hợp lệ. Kiểm tra DISCORD_BOT_TOKEN."
         )
-
         raise
 
     except discord.PrivilegedIntentsRequired:
-
         log.critical(
-            "❌ Chưa bật Message Content Intent trong Discord Developer Portal."
+            "Chưa bật Message Content Intent trong Developer Portal."
         )
-
         raise
 
     except discord.HTTPException as error:
-
-        log.error(
-            "Discord HTTP Error khi khởi động | Status: %s | Code: %s | %s",
+        log.critical(
+            "Discord HTTP Error | Status=%s | Code=%s | %s",
             error.status,
             error.code,
             error
         )
-
         raise
 
     finally:
-
-        log.info("🛑 Bot đã dừng.")
+        log.info("Bot đã dừng.")
 
 
 if __name__ == "__main__":
@@ -1207,5 +1111,5 @@ if __name__ == "__main__":
         log.info("Bot được dừng thủ công.")
 
     except Exception:
-        log.exception("❌ Bot gặp lỗi nghiêm trọng!")
+        log.exception("Bot gặp lỗi nghiêm trọng!")
         sys.exit(1)
